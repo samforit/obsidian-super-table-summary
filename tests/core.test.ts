@@ -7714,3 +7714,64 @@ test('[search] sessions are isolated by plugin, pane and table and expire after 
   await new Promise((resolve) => setTimeout(resolve, 280));
   assert.equal(attachSearchState(plugin, root, 'one', 'view').state.query, '');
 });
+
+function summaryTable(summaries: Record<string, string>, amountFilter?: FilterGroup) {
+  return {
+    schemaVersion: 1, tableId: "summary", defaultViewId: "all",
+    fields: [
+      { id: "f-name", name: "Name", type: "text", width: 200, align: "left" },
+      { id: "f-amount", name: "Amount", type: "number", width: 120, align: "right" },
+    ],
+    records: [
+      { id: "r1", values: { "f-name": "a", "f-amount": 10 } },
+      { id: "r2", values: { "f-name": "b", "f-amount": -25.5 } },
+      { id: "r3", values: { "f-name": "", "f-amount": null } },
+    ],
+    views: [{ id: "all", name: "All", filters: amountFilter ?? emptyFilters(), summaries }],
+  } as any;
+}
+
+test("[views] summary row aggregates visible rows with sum, average, min, max and count", () => {
+  const { root, cleanup } = mount(summaryTable({ "f-amount": "sum" }));
+  try {
+    const foot = root.querySelector("tfoot tr.tb-summary-row");
+    assert.ok(foot, "the summary footer should render");
+    const cell = foot.querySelector<HTMLElement>('[data-field-id="f-amount"]')!;
+    assert.equal(cell.querySelector(".tb-summary-value")?.textContent, "-15.5");
+    assert.equal(cell.querySelector(".tb-summary-fn")?.textContent, "Σ");
+    assert.equal(foot.querySelector<HTMLElement>('[data-field-id="f-name"]')!.querySelector(".tb-summary-title")?.textContent, "Summary");
+  } finally { cleanup(); }
+
+  for (const [fn, expected] of [["avg", "-7.75"], ["min", "-25.5"], ["max", "10"], ["count", "2"]] as const) {
+    const { root, cleanup: done } = mount(summaryTable({ "f-amount": fn }));
+    try {
+      assert.equal(root.querySelector('[data-field-id="f-amount"] .tb-summary-value')?.textContent, expected, `aggregation ${fn}`);
+    } finally { done(); }
+  }
+});
+
+test("[views] summary row follows the active view filters and disappears without configuration", () => {
+  const filtered = summaryTable({ "f-amount": "sum" }, filtersFor("f-amount", 0, "gt"));
+  const { root, cleanup } = mount(filtered);
+  try {
+    assert.equal(root.querySelector('[data-field-id="f-amount"] .tb-summary-value')?.textContent, "10");
+  } finally { cleanup(); }
+
+  const plain = mount(summaryTable({}));
+  try {
+    assert.equal(plain.root.querySelector("tfoot tr.tb-summary-row"), null, "no configuration means no footer");
+  } finally { plain.cleanup(); }
+});
+
+test("[views] summaries round-trip through save and drop removed fields", () => {
+  const table = summaryTable({ "f-amount": "sum" });
+  const saved = JSON.parse(serializeTableBody(normalizeTable(table)));
+  assert.deepEqual(saved.views[0].summaries, { "f-amount": "sum" });
+
+  const orphaned = summaryTable({ "f-amount": "sum" });
+  orphaned.views[0].summaries = { "f-missing": "sum", "f-amount": "count" };
+  assert.deepEqual(normalizeTable(orphaned).views[0].summaries, { "f-amount": "count" });
+
+  const invalid = summaryTable({ "f-amount": "median" });
+  assert.throws(() => normalizeTable(invalid), /views\[0\]\.summaries/);
+});

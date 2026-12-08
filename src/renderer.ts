@@ -6,7 +6,7 @@ import { EditorView } from "@codemirror/view";
 import {
   CellValue, clampWidth, cloneValue, createDefaultTable, DataGroup, DATE_DISPLAY_FORMATS, DateDisplayFormat, dateValueFromPicker, defaultCell, defaultFieldWidth, fieldTypeLabel,
   FIELD_TYPES, Field, FieldType, filterAndSortRows, formatDateValue, groupRows, makeId, newField, parseDateEditorValue,
-  nextOptionColor, OPTION_COLORS, RecordRow, SelectOption, TableDocument, TableView, viewUsesFieldForProjection,
+  nextOptionColor, OPTION_COLORS, RecordRow, SelectOption, SUMMARY_FNS, SummaryFn, TableDocument, TableView, viewUsesFieldForProjection,
 } from "./model";
 import { applyReadingViewTableHistory, clearRecentReadingViewTableWrite, hasRecentReadingViewTableWrite, hasReadingViewTableHistory, markRecentReadingViewTableWrite, persistTable, readTable, serializeTable, showSaveError } from "./storage";
 import { convertMarkdownTable, convertSmartTable } from "./import";
@@ -266,6 +266,41 @@ function hasCellValue(field: Field, value: CellValue): boolean {
   if (field.type === "checkbox") return value === true;
   if (field.type === "multiselect" || field.type === "attachment") return Array.isArray(value) && value.length > 0;
   return value != null && value !== "";
+}
+
+function summaryLabel(fn: SummaryFn): string {
+  switch (fn) {
+    case "sum": return t("Sum");
+    case "avg": return t("Average");
+    case "count": return t("Count");
+    case "min": return t("Min value");
+    case "max": return t("Max value");
+  }
+}
+
+function summaryGlyph(fn: SummaryFn): string {
+  return { sum: "Σ", avg: "avg", count: "cnt", min: "min", max: "max" }[fn];
+}
+
+function formatSummaryNumber(value: number): string {
+  return (Math.round(value * 100) / 100).toLocaleString(undefined, { maximumFractionDigits: 2 });
+}
+
+/** Aggregate the given rows. Returns null when the aggregation does not apply to the field. */
+export function summarizeRows(fn: SummaryFn, field: Field, rows: RecordRow[]): string | null {
+  if (fn === "count") return String(rows.filter((row) => hasCellValue(field, row.values[field.id])).length);
+  if (field.type !== "number") return null;
+  let total = 0, count = 0, min = Infinity, max = -Infinity;
+  for (const row of rows) {
+    const value = row.values[field.id];
+    if (typeof value !== "number" || !Number.isFinite(value)) continue;
+    total += value; count += 1;
+    if (value < min) min = value;
+    if (value > max) max = value;
+  }
+  if (!count) return null;
+  const aggregated = fn === "sum" ? total : fn === "avg" ? total / count : fn === "min" ? min : max;
+  return formatSummaryNumber(aggregated);
 }
 
 function optionLabels(field: Field, value: CellValue): string[] {
@@ -2279,7 +2314,43 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
     if (!rows.length) { const tr = el("tr"); const td = el("td", "tb-empty", table.records.length ? t("No rows match the filters.") : t("No rows yet.")); td.colSpan = span; tr.append(td); body.append(tr); }
     const last = el("tr"); const cell = el("td", "tb-add-row-cell"); cell.colSpan = span;
     const addRow = control(t("New row"), "plus", "tb-add-row"); addRow.onclick = () => void insertRow(table.records.length, undefined, { reveal: true }); cell.append(addRow); last.append(cell); body.append(last);
-    grid.append(body); return grid;
+    const summary = renderSummaryRow(fields, rows);
+    grid.append(body);
+    if (summary) grid.append(summary);
+    return grid;
+  }
+
+  /** Build the per-view summary (totals) footer. Rows passed here are already filtered and sorted. */
+  function renderSummaryRow(fields: Field[], rows: RecordRow[]): HTMLTableSectionElement | null {
+    const summaries = currentView().summaries;
+    if (!summaries || !fields.some((field) => summaries[field.id])) return null;
+    const foot = el("tfoot", "tb-summary-foot");
+    const line = el("tr", "tb-summary-row");
+    if (selectionMode) line.append(el("td", "tb-summary-cell tb-select-cell"));
+    fields.forEach((field, index) => {
+      const cell = el("td", `tb-summary-cell${index === 0 ? " tb-first-cell" : ""}`);
+      cell.dataset.fieldId = field.id;
+      cell.style.textAlign = field.align || "left";
+      const fn = summaries[field.id];
+      if (index === 0) cell.append(el("span", "tb-summary-title", t("Summary")));
+      if (fn) {
+        const label = summaryLabel(fn);
+        const badge = el("span", "tb-summary-fn", summaryGlyph(fn));
+        badge.title = label; badge.setAttribute("aria-label", label);
+        const text = summarizeRows(fn, field, rows);
+        cell.append(badge);
+        if (text === null) cell.classList.add("is-empty");
+        else {
+          const value = el("span", "tb-summary-value", text);
+          value.title = `${label}: ${text}`;
+          cell.append(value);
+        }
+      }
+      line.append(cell);
+    });
+    line.append(el("td", "tb-summary-cell tb-row-actions"), el("td", "tb-summary-cell tb-grid-fill-cell"));
+    foot.append(line);
+    return foot;
   }
 
   function renderHeader(field: Field, first: boolean, filtered: boolean): HTMLTableCellElement {
@@ -2372,6 +2443,27 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
         }
       });
     }, trackTableMenu);
+    submenu(menu, t("Summary"), "sigma", (child) => {
+      if (!Platform.isMobile) child.setUseNativeMenu(false);
+      const current = view.summaries?.[field.id];
+      const clear = () => commit((next) => {
+        const target = next.views.find((item) => item.id === view.id)!.summaries;
+        if (!target) return;
+        delete target[field.id];
+        if (!Object.keys(target).length) delete next.views.find((item) => item.id === view.id)!.summaries;
+      });
+      SUMMARY_FNS.forEach((fn) => {
+        // Counting works on every field type; the other aggregations need numbers.
+        if (fn !== "count" && field.type !== "number") return;
+        const apply = () => (current === fn ? clear() : commit((next) => {
+          const viewToUpdate = next.views.find((item) => item.id === view.id)!;
+          viewToUpdate.summaries = { ...(viewToUpdate.summaries ?? {}), [field.id]: fn };
+        }));
+        if (!Platform.isMobile) child.addItem((item) => configMenuItem(item, summaryLabel(fn)).setChecked(current === fn).onClick(() => void apply()));
+        else menuAction(child, summaryLabel(fn), current === fn ? "check" : "sigma", apply);
+      });
+      if (current) menuAction(child, t("No summary"), "x", clear);
+    }, trackTableMenu);
     menu.addSeparator();
     ([false, true] as const).forEach((after) => submenu(menu, t(after ? "Insert column right" : "Insert column left"), after ? "arrow-right" : "arrow-left", (child) => {
       if (!Platform.isMobile) child.setUseNativeMenu(false);
@@ -2408,6 +2500,7 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
         next.views.forEach((item) => {
           item.filters.conditions = item.filters.conditions.filter((rule) => rule.fieldId !== field.id); if (item.sort?.fieldId === field.id) delete item.sort; if (item.group?.fieldId === field.id) delete item.group;
           if (item.visibleFieldIds) item.visibleFieldIds = item.visibleFieldIds.filter((id) => id !== field.id);
+          if (item.summaries) { delete item.summaries[field.id]; if (!Object.keys(item.summaries).length) delete item.summaries; }
         });
       });
     }, table.fields.length < 2, true);

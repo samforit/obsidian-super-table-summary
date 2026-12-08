@@ -360,7 +360,16 @@ export const en = {
   "Blue": "Blue",
   "Purple": "Purple",
   "Pink": "Pink",
-  "Single select": "Select"
+  "Single select": "Select",
+  "Summary": "Summary",
+  "Sum": "Sum",
+  "Average": "Average",
+  "Count": "Count",
+  "Min value": "Min value",
+  "Max value": "Max value",
+  "No summary": "No summary",
+  "{count} rows": "{count} rows",
+  "Summary row": "Summary row"
 } as const;
 
 export type MessageKey = keyof typeof en;

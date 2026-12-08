@@ -1479,3 +1479,35 @@ textarea.tb-input { min-height: 160px; }
   .tb-options-editor .tb-option-row { flex-wrap: wrap; }
   .tb-options-editor .tb-swatches { flex-basis: 100%; }
 }
+
+/* ---- Summary row (fork addition) ---- */
+.tablebase-root .tb-grid tfoot tr.tb-summary-row {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+}
+.tablebase-root .tb-grid tfoot tr.tb-summary-row td {
+  background: var(--tb-header-background);
+  border-top: 1px solid var(--tb-line);
+  border-bottom: 0;
+  height: 30px;
+  padding: 0 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.tablebase-root .tb-grid tfoot tr.tb-summary-row td.is-empty { color: var(--text-faint); }
+.tb-summary-title {
+  color: var(--text-muted);
+  font-weight: 500;
+  margin-right: 6px;
+}
+.tb-summary-fn {
+  color: var(--text-faint);
+  font-size: 10px;
+  line-height: 1;
+  margin-right: 4px;
+  letter-spacing: 0.02em;
+}
+.tb-summary-value { font-weight: 600; }

@@ -21,6 +21,10 @@ export type DateDisplayFormat = "iso-date" | "iso-datetime" | "slash-date" | "sl
 export type CellValue = string | number | boolean | string[] | null;
 export type Direction = "asc" | "desc";
 
+// Aggregations available in the per-view summary row.
+export type SummaryFn = "sum" | "avg" | "count" | "min" | "max";
+export const SUMMARY_FNS: SummaryFn[] = ["sum", "avg", "min", "max", "count"];
+
 export interface SelectOption {
   id: string;
   label: string;
@@ -49,6 +53,8 @@ export interface TableView {
   filters: FilterGroup;
   group?: { fieldId: string; direction: Direction };
   visibleFieldIds?: string[];
+  // Field id -> aggregation shown in this view's summary row.
+  summaries?: Record<string, SummaryFn>;
 }
 
 export function viewUsesFieldForProjection(view: TableView, fieldId: string): boolean {
@@ -369,6 +375,16 @@ export function normalizeTable(value: unknown): TableDocument {
     if (candidate.visibleFieldIds !== undefined) {
       if (!Array.isArray(candidate.visibleFieldIds) || !candidate.visibleFieldIds.every((id) => typeof id === "string")) invalidStoredData(`${path}.visibleFieldIds`);
       view.visibleFieldIds = [...candidate.visibleFieldIds];
+    }
+    if (candidate.summaries !== undefined) {
+      if (!isDataObject(candidate.summaries)) invalidStoredData(`${path}.summaries`);
+      const summaries: Record<string, SummaryFn> = {};
+      for (const [fieldId, fn] of Object.entries(candidate.summaries)) {
+        // Drop summaries whose field was removed; reject unknown aggregations.
+        if (!SUMMARY_FNS.includes(fn)) invalidStoredData(`${path}.summaries.${fieldId}`);
+        if (fieldsById.has(fieldId)) summaries[fieldId] = fn;
+      }
+      if (Object.keys(summaries).length) view.summaries = summaries;
     }
     return view;
   });

@@ -1,9 +1,9 @@
 {
   "name": "super-table",
-  "version": "1.1.3",
+  "version": "1.2.0",
   "private": true,
   "license": "GPL-3.0-only",
-  "description": "Editable Obsidian data tables with typed fields, date formats, grouping, and multiple named views over shared records.",
+  "description": "Editable Obsidian data tables with typed fields, date formats, grouping, and multiple named views over shared records. (fork adds a per-view summary row)",
   "scripts": {
     "dev": "esbuild src/main.ts --bundle --outfile=main.js --external:obsidian --external:@codemirror/state --external:@codemirror/view --format=cjs --platform=browser --target=es2020 --watch",
     "build": "esbuild src/main.ts --bundle --outfile=main.js --external:obsidian --external:@codemirror/state --external:@codemirror/view --format=cjs --platform=browser --target=es2020",

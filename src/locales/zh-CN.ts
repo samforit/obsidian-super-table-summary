@@ -361,5 +361,14 @@ export const zhCN: Record<MessageKey, string> = {
   "Blue": "蓝色",
   "Purple": "紫色",
   "Pink": "粉色",
-  "Single select": "单选"
+  "Single select": "单选",
+  "Summary": "汇总",
+  "Sum": "求和",
+  "Average": "平均值",
+  "Count": "计数",
+  "Min value": "最小值",
+  "Max value": "最大值",
+  "No summary": "不汇总",
+  "{count} rows": "{count} 行",
+  "Summary row": "汇总行"
 };
