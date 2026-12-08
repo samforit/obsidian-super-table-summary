@@ -94,7 +94,7 @@ jobs:
   draft:
     name: Prepare draft release for human review
     needs: build
-    if: github.repository == 'kingbeyond/obsidian-super-table' && github.event_name == 'push' && github.ref_type == 'tag'
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -1,10 +1,37 @@
-# Super Table
+# Super Table + Summary
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+English | [简体中文](README.zh-CN.md)
 
-Super Table adds Notion-style database tables to your Obsidian notes, with typed fields, filtering, sorting, grouping, and multiple views. Table data and view settings stay in the current Markdown note.
+This is an unofficial fork of [Super Table](https://github.com/kingbeyond/obsidian-super-table) by
+[kingbeyond](https://github.com/kingbeyond), which is the original author and a contributor to this project.
+The fork adds one feature: a per-view **summary row** (sum, average, count, minimum, maximum) at the bottom of
+the table. Everything else is upstream code.
+
+- License: GPL-3.0-only, same as upstream. See [LICENSE](LICENSE).
+- Upstream base: version 1.1.3.
+- Local changes: `view.summaries` in the stored table JSON, a `tfoot` summary row, a **Summary** submenu in the
+  column menu, English and Simplified Chinese strings, and styles. See the repository history for the exact diff.
+- Plugin id is `super-table-summary`, so it can coexist with the original plugin's files, but only one of the two
+  may be enabled at a time because both register the `super-table` code block.
+
+## Summary row
+
+Super Table adds Notion-style database tables to your Obsidian notes, with typed fields, filtering, sorting,
+grouping, and multiple views. Table data and view settings stay in the current Markdown note.
 
 ![Super Table with a launch planner, typed fields, and multiple views](docs/images/overview.png)
+
+New in this fork: open a column's menu and choose **Summary**, then pick an aggregation. The configuration is
+stored per view, so each view can total a different set of rows:
+
+```json
+"views": [{ "id": "view-1", "name": "All", "filters": { "mode": "and", "conditions": [] },
+  "summaries": { "<amountFieldId>": "sum", "<nameFieldId>": "count" } }]
+```
+
+The footer recalculates from the rows the current view actually shows (filters applied) and follows the view when
+you switch views. Fields without a summary show nothing; a table with no configured summaries renders exactly as
+before. Numbers use the locale's grouping separators and up to two decimals.
 
 ## Features
 

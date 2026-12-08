@@ -1,6 +1,24 @@
-# Super Table
+# Super Table + Summary
 
 [English](README.md) | [简体中文](README.zh-CN.md)
+
+这是 [Super Table](https://github.com/kingbeyond/obsidian-super-table)（作者 [kingbeyond](https://github.com/kingbeyond)）的**非官方分支**。原作者是本项目的贡献者，除下面这一项功能外，其余代码均来自上游。
+
+- 许可证：GPL-3.0-only，与上游一致，见 [LICENSE](LICENSE)。
+- 基于上游版本：1.1.3。
+- 本分支改动：存储结构新增 `view.summaries`；表格底部新增 `tfoot` 汇总行；列菜单新增「汇总」子菜单；补充中英文文案与样式。完整差异见仓库提交记录。
+- 插件 id 为 `super-table-summary`，可与原插件文件共存，但**两者不能同时启用**（都注册 `super-table` 代码块）。
+
+## 汇总行（本分支新增）
+
+打开列头菜单选「汇总」，再选求和 / 平均值 / 计数 / 最小值 / 最大值。配置按视图保存，不同视图可以统计不同的行：
+
+```json
+"views": [{ "id": "view-1", "name": "全部", "filters": { "mode": "and", "conditions": [] },
+  "summaries": { "<金额字段 id>": "sum", "<事件字段 id>": "count" } }]
+```
+
+汇总只统计当前视图实际显示的行（筛选后），切换视图会跟着变；没配置汇总的列不显示内容，整张表没配置时渲染与原来完全一致。
 
 Super Table 在 Obsidian 笔记中提供类似 Notion 数据库的可编辑表格，支持类型化字段、筛选、排序、分组和多个视图。表格数据与视图配置直接保存在当前 Markdown 笔记中。
 
