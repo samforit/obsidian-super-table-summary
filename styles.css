@@ -24,9 +24,9 @@
   margin-bottom: 6px;
 }
 .tb-toolbar {
-  position: sticky;
-  top: 0;
-  z-index: 2;
+  /* 1.4.0: 工具栏（视图/展示配置/新增行/新增列/筛选/分组）不再吸顶。
+     原先固定在视口顶部，长表滚动时与列头挤成一条横带遮挡数据行。 */
+  position: relative;
   margin-bottom: 0;
   padding: 4px 8px;
   border-bottom: 1px solid var(--tb-line);
