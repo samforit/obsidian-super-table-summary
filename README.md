@@ -33,6 +33,25 @@ The footer recalculates from the rows the current view actually shows (filters a
 you switch views. Fields without a summary show nothing; a table with no configured summaries renders exactly as
 before. Numbers use the locale's grouping separators and up to two decimals.
 
+## Column default values
+
+Open a column's menu → **Edit column** to give the column a default value. New rows are then created with it:
+
+- text, URL and number columns take a literal value;
+- select columns pick one option, multi-select columns toggle several chips;
+- checkbox columns can start checked;
+- date columns choose today, tomorrow, yesterday or one fixed day.
+
+The three relative presets are stored as `@today` / `@tomorrow` / `@yesterday` and resolved when the row is
+created, so a default set today is still correct next month:
+
+```json
+"fields": [{ "id": "field-1", "name": "Due", "type": "date", "defaultValue": "@tomorrow" }]
+```
+
+Defaults apply to new rows only — existing rows are never rewritten — and every entry point (toolbar, the
+"New row" button, the row menu, a group header) uses the same values.
+
 ## Features
 
 - **Local storage**: Table data and view settings stay in the current note, and attachment files stay in the vault, with no accounts, plugin-hosted service, or telemetry.

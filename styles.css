@@ -1511,3 +1511,32 @@ textarea.tb-input { min-height: 160px; }
   letter-spacing: 0.02em;
 }
 .tb-summary-value { font-weight: 600; }
+
+/* ---- Column default values (fork addition) ---- */
+.tb-column-default .tb-input { width: 100%; }
+.tb-default-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.tablebase-root .tb-default-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 26px;
+  padding: 2px 10px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  font-weight: 400;
+  line-height: 1.4;
+  box-shadow: none;
+  cursor: pointer;
+}
+.tablebase-root .tb-default-chip:hover { border-color: var(--background-modifier-border-hover); color: var(--text-normal); }
+.tablebase-root .tb-default-chip.is-active {
+  border-color: transparent;
+  background: var(--tb-tag-bg, var(--background-modifier-hover));
+  color: var(--tb-tag-fg, var(--text-normal));
+}
+.tb-default-checkbox { display: flex; align-items: center; gap: 8px; min-height: 30px; color: var(--text-normal); }
+.tb-default-checkbox input { margin: 0; }
+.tb-default-date { margin-top: 6px; }
+.tb-column-default-hint { margin: 0; }

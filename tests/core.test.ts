@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { createDefaultTable, defaultCell, normalizeTable, groupRows, filterAndSortRows, formatDateValue, parseDateEditorValue, dateValueFromPicker, Field, TableDocument, FIELD_TYPES, OPTION_COLORS, viewUsesFieldForProjection } from "../src/model";
+import { createDefaultTable, defaultCell, normalizeTable, groupRows, filterAndSortRows, formatDateValue, parseDateEditorValue, dateValueFromPicker, Field, TableDocument, FIELD_TYPES, OPTION_COLORS, viewUsesFieldForProjection, DATE_DEFAULT_TOKENS, resolveDefaultValue, todayValue } from "../src/model";
 import { convertMarkdownTable, convertSmartTable, fromClipboardRows } from "../src/import";
 import { applyMarkdownExportToNote, scanFencedBlocks, replaceTableBlockInText, serializeTable, serializeTableBody, readTable, readTableId, persistTable, writeMarkdownExport, hasReadingViewTableHistory, applyReadingViewTableHistory } from "../src/storage";
 import { captureRows, cellLabel, clipboardValues, linkEditorFields, parseWebLink, reconcileOptions, moveRelative, serializeWebLink, valueFromLabel } from "../src/interaction";
@@ -7774,4 +7774,159 @@ test("[views] summaries round-trip through save and drop removed fields", () => 
 
   const invalid = summaryTable({ "f-amount": "median" });
   assert.throws(() => normalizeTable(invalid), /views\[0\]\.summaries/);
+});
+
+test("[records] column defaults resolve per type, including relative date presets", () => {
+  const field = (type: Field["type"], defaultValue?: Field["defaultValue"]): Field => ({ id: `f-${type}`, name: type, type, defaultValue });
+  assert.equal(resolveDefaultValue(field("text", "hello")), "hello");
+  assert.equal(resolveDefaultValue(field("number", 0)), 0);
+  assert.equal(resolveDefaultValue(field("checkbox", true)), true);
+  assert.equal(resolveDefaultValue(field("select", "opt-b")), "opt-b");
+  assert.deepEqual(resolveDefaultValue(field("multiselect", ["opt-a", "opt-b"])), ["opt-a", "opt-b"]);
+
+  // Without configuration new cells keep the historical empty value.
+  assert.equal(resolveDefaultValue(field("text")), "");
+  assert.equal(resolveDefaultValue(field("number")), "");
+  assert.equal(resolveDefaultValue(field("checkbox")), false);
+  assert.deepEqual(resolveDefaultValue(field("multiselect")), []);
+  assert.equal(resolveDefaultValue(field("date")), "");
+
+  const now = new Date(2026, 11, 31, 9, 30, 0);
+  assert.equal(resolveDefaultValue(field("date", DATE_DEFAULT_TOKENS.today), now), "2026-12-31");
+  assert.equal(resolveDefaultValue(field("date", DATE_DEFAULT_TOKENS.tomorrow), now), "2027-01-01");
+  assert.equal(resolveDefaultValue(field("date", DATE_DEFAULT_TOKENS.yesterday), now), "2026-12-30");
+  assert.equal(resolveDefaultValue(field("date", "2026-03-05"), now), "2026-03-05");
+
+  // Array defaults are copied, so rows never share one array instance.
+  const source = field("multiselect", ["opt-a"]);
+  const first = resolveDefaultValue(source) as string[];
+  first.push("opt-b");
+  assert.deepEqual(resolveDefaultValue(source), ["opt-a"]);
+});
+
+function defaultsTable() {
+  return {
+    schemaVersion: 1, tableId: "defaults", defaultViewId: "all",
+    fields: [
+      { id: "f-text", name: "Text", type: "text", defaultValue: " hello " },
+      { id: "f-number", name: "Number", type: "number", defaultValue: 0 },
+      { id: "f-check", name: "Check", type: "checkbox", defaultValue: false },
+      { id: "f-select", name: "Select", type: "select", options: [{ id: "o1", label: "One" }, { id: "o2", label: "Two" }], defaultValue: "o1" },
+      { id: "f-multi", name: "Multi", type: "multiselect", options: [{ id: "o1", label: "One" }, { id: "o3", label: "Three" }], defaultValue: ["o3", "removed"] },
+      { id: "f-date", name: "Date", type: "date", defaultValue: DATE_DEFAULT_TOKENS.tomorrow },
+    ],
+    records: [],
+    views: [{ id: "all", name: "All", filters: emptyFilters() }],
+  } as any;
+}
+
+test("[records] column defaults survive a save round-trip and prune stale configuration", () => {
+  const normalized = normalizeTable(defaultsTable());
+  const byId = new Map(normalized.fields.map((field) => [field.id, field]));
+  assert.equal(byId.get("f-text")!.defaultValue, " hello ");
+  assert.equal(byId.get("f-number")!.defaultValue, 0);
+  assert.equal(byId.get("f-check")!.defaultValue, undefined, "false is the implicit checkbox default");
+  assert.equal(byId.get("f-select")!.defaultValue, "o1");
+  assert.deepEqual(byId.get("f-multi")!.defaultValue, ["o3"], "unknown option ids are dropped");
+  assert.equal(byId.get("f-date")!.defaultValue, DATE_DEFAULT_TOKENS.tomorrow);
+  assert.deepEqual(JSON.parse(serializeTableBody(normalized)).fields[4].defaultValue, ["o3"]);
+
+  const blank = defaultsTable();
+  blank.fields[0].defaultValue = "";
+  blank.fields[3].defaultValue = "o9";
+  const cleaned = normalizeTable(blank);
+  assert.equal(cleaned.fields[0].defaultValue, undefined, "an empty text default carries no configuration");
+  assert.equal(cleaned.fields[3].defaultValue, undefined, "a default pointing at a removed option is dropped");
+
+  const byLabel = defaultsTable(); byLabel.fields[3].defaultValue = "Two";
+  assert.equal(normalizeTable(byLabel).fields[3].defaultValue, "o2", "labels are accepted for imported tables");
+
+  const wrongShape = defaultsTable(); wrongShape.fields[4].defaultValue = "o3";
+  assert.throws(() => normalizeTable(wrongShape), /fields\[4\]\.defaultValue/);
+  const wrongDate = defaultsTable(); wrongDate.fields[5].defaultValue = "not-a-date";
+  assert.throws(() => normalizeTable(wrongDate), /fields\[5\]\.defaultValue/);
+  const wrongNumber = defaultsTable(); wrongNumber.fields[1].defaultValue = "many";
+  assert.throws(() => normalizeTable(wrongNumber), /fields\[1\]\.defaultValue/);
+});
+
+test("[records] new rows start from the column defaults", async () => {
+  const table = fixture();
+  table.fields[0].defaultValue = "New task";
+  table.fields[1].defaultValue = table.fields[1].options![1].id;
+  table.fields[2].defaultValue = [table.fields[2].options![0].id];
+  const due = { id: "due", name: "Due", type: "date" as const, dateFormat: "iso-date" as const, defaultValue: DATE_DEFAULT_TOKENS.today };
+  table.fields.push(due);
+  const ui = mount(table);
+  try {
+    click(byLabel(ui.root, "Row"));
+    await waitForCondition(() => !!ui.saved()?.records.at(-1), "new row with defaults");
+    const added = ui.saved()!.records.at(-1)!;
+    assert.equal(added.values[table.fields[0].id], "New task");
+    assert.equal(added.values[table.fields[1].id], table.fields[1].options![1].id);
+    assert.deepEqual(added.values[table.fields[2].id], [table.fields[2].options![0].id]);
+    assert.equal(added.values.due, todayValue());
+  } finally { ui.cleanup(); }
+});
+
+test("[fields] column editor saves a select default value", async () => {
+  const ui = mount();
+  click(ui.root.querySelectorAll(".tb-header-menu")[1]);
+  shownMenus.at(-1)!.items.find((item) => item.title === "Edit column")!.action!({});
+  const section = document.querySelector<HTMLElement>(".tb-column-default")!;
+  assert.ok(section, "select columns expose a default value");
+  const select = section.querySelector<HTMLSelectElement>("select")!;
+  assert.equal(select.options[0].textContent, t("No default"));
+  select.value = ui.table.fields[1].options![1].id;
+  select.dispatchEvent(new dom.window.Event("change"));
+  click(byEditorName(document.body, "Save")); await settle();
+  assert.equal(ui.saved()!.fields[1].defaultValue, ui.table.fields[1].options![1].id);
+
+  click(ui.root.querySelectorAll(".tb-header-menu")[1]);
+  shownMenus.at(-1)!.items.find((item) => item.title === "Edit column")!.action!({});
+  const reopened = document.querySelector<HTMLSelectElement>(".tb-column-default select")!;
+  assert.equal(reopened.value, ui.table.fields[1].options![1].id, "the saved default is preselected");
+  reopened.value = "";
+  reopened.dispatchEvent(new dom.window.Event("change"));
+  click(byEditorName(document.body, "Save")); await settle();
+  assert.equal(ui.saved()!.fields[1].defaultValue, undefined, "clearing the default removes it");
+  ui.cleanup();
+});
+
+test("[fields] date columns offer today, tomorrow, yesterday and a fixed day", async () => {
+  const table = fixture();
+  table.fields.push({ id: "due", name: "Due", type: "date", dateFormat: "iso-date" });
+  const ui = mount(table);
+  click(ui.root.querySelectorAll(".tb-header-menu")[3]);
+  shownMenus.at(-1)!.items.find((item) => item.title === "Edit column")!.action!({});
+  const select = document.querySelector<HTMLSelectElement>(".tb-column-default select")!;
+  assert.deepEqual([...select.options].map((option) => option.textContent),
+    [t("No default"), t("Today"), t("Tomorrow"), t("Yesterday"), t("Specific date")]);
+  assert.equal(select.value, "", "a new date column has no default");
+  select.value = "tomorrow";
+  select.dispatchEvent(new dom.window.Event("change"));
+  const fixed = document.querySelector<HTMLInputElement>(".tb-default-date")!;
+  assert.equal(fixed.hidden, true, "the fixed day input stays hidden for presets");
+  select.value = "fixed";
+  select.dispatchEvent(new dom.window.Event("change"));
+  assert.equal(fixed.hidden, false);
+  fixed.value = "2026-04-01";
+  fixed.dispatchEvent(new dom.window.Event("change"));
+  click(byEditorName(document.body, "Save")); await settle();
+  assert.equal(ui.saved()!.fields[3].defaultValue, "2026-04-01");
+  ui.cleanup();
+});
+
+test("[fields] multi-select defaults follow the option chips", async () => {
+  const ui = mount();
+  click(ui.root.querySelectorAll(".tb-header-menu")[2]);
+  shownMenus.at(-1)!.items.find((item) => item.title === "Edit column")!.action!({});
+  const chips = [...document.querySelectorAll<HTMLButtonElement>(".tb-default-chip")];
+  assert.equal(chips.length, 2);
+  assert.ok(chips.every((chip) => chip.getAttribute("aria-pressed") === "false"));
+  click(chips[1]);
+  assert.equal(chips[1].getAttribute("aria-pressed"), "true");
+  assert.ok(chips[1].classList.contains("is-active"));
+  click(byEditorName(document.body, "Save")); await settle();
+  assert.deepEqual(ui.saved()!.fields[2].defaultValue, [ui.table.fields[2].options![1].id]);
+  ui.cleanup();
 });

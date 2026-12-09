@@ -39,6 +39,9 @@ export interface Field {
   dateFormat?: DateDisplayFormat;
   width?: number;
   align?: "left" | "center" | "right";
+  // Value copied into new rows. Date fields store either a preset token
+  // (@today/@tomorrow/@yesterday) or a canonical YYYY-MM-DD value.
+  defaultValue?: CellValue;
 }
 
 export interface RecordRow {
@@ -138,9 +141,24 @@ function validDateParts(year: number, month: number, day: number): boolean {
   return day <= days[month - 1];
 }
 
+function formatLocalDate(date: Date): string {
+  return `${String(date.getFullYear()).padStart(4, "0")}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
 function localToday(): string {
-  const now = new Date();
-  return `${String(now.getFullYear()).padStart(4, "0")}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  return todayValue();
+}
+
+/** Today in the local timezone as YYYY-MM-DD. */
+export function todayValue(now: Date = new Date()): string {
+  return formatLocalDate(now);
+}
+
+/** Shift a YYYY-MM-DD value by whole days in local time. */
+function shiftDate(value: string, days: number): string {
+  const parts = storedDateParts(value);
+  if (!parts) return value;
+  return formatLocalDate(new Date(parts.year, parts.month - 1, parts.day + days));
 }
 
 function storedDateParts(value: string): { year: number; month: number; day: number; time: string } | undefined {
@@ -278,6 +296,37 @@ export function defaultCell(type: FieldType): CellValue {
   return type === "checkbox" ? false : type === "multiselect" || type === "attachment" ? [] : "";
 }
 
+/** Date columns may store a relative preset instead of a fixed day. */
+export const DATE_DEFAULT_PRESETS = ["today", "tomorrow", "yesterday"] as const;
+export type DateDefaultPreset = typeof DATE_DEFAULT_PRESETS[number];
+
+export const DATE_DEFAULT_TOKENS: Record<DateDefaultPreset, string> = {
+  today: "@today",
+  tomorrow: "@tomorrow",
+  yesterday: "@yesterday",
+};
+
+export function dateDefaultPreset(value: CellValue | undefined): DateDefaultPreset | undefined {
+  if (typeof value !== "string") return undefined;
+  return DATE_DEFAULT_PRESETS.find((preset) => DATE_DEFAULT_TOKENS[preset] === value);
+}
+
+/** Field types that expose a configurable default value in the column editor. */
+export const DEFAULTABLE_TYPES: FieldType[] = ["text", "number", "select", "multiselect", "date", "checkbox"];
+
+/** Resolve the value a new row receives for this field. */
+export function resolveDefaultValue(field: Field, now: Date = new Date()): CellValue {
+  const value = field.defaultValue;
+  if (value === undefined) return defaultCell(field.type);
+  if (field.type === "date") {
+    const preset = dateDefaultPreset(value);
+    if (!preset) return cloneValue(value);
+    const offset = preset === "today" ? 0 : preset === "tomorrow" ? 1 : -1;
+    return shiftDate(formatLocalDate(now), offset);
+  }
+  return cloneValue(value);
+}
+
 export function cloneValue(value: CellValue): CellValue {
   return Array.isArray(value) ? [...value] : value;
 }
@@ -337,6 +386,12 @@ export function normalizeTable(value: unknown): TableDocument {
       });
     } else if (["select", "multiselect", "status"].includes(candidate.type)) {
       field.options = [];
+    }
+    if (Object.prototype.hasOwnProperty.call(candidate, "defaultValue")) {
+      const normalized = normalizeDefaultValue(field, (candidate as Field).defaultValue, `${path}.defaultValue`);
+      // A stored default that no longer applies (empty text, removed option) is dropped.
+      if (normalized === undefined) delete field.defaultValue;
+      else field.defaultValue = normalized;
     }
     return field;
   });
@@ -399,6 +454,50 @@ export function clampWidth(value: unknown): number {
 
 export function defaultFieldWidth(type: FieldType): number {
   return { text: 220, link: 220, number: 110, date: 160, datetime: 160, checkbox: 90, select: 150, multiselect: 200, attachment: 220, status: 150 }[type];
+}
+
+/** Validate and canonicalize a stored default value. Returns undefined when it no longer applies. */
+export function normalizeDefaultValue(field: Field, value: unknown, path: string): CellValue | undefined {
+  if (value === undefined || value === null) return undefined;
+  switch (field.type) {
+    case "checkbox": {
+      if (typeof value !== "boolean") invalidStoredData(path);
+      // false is the implicit default, so it carries no configuration.
+      return value ? true : undefined;
+    }
+    case "number": {
+      const number = typeof value === "string" ? Number(value) : value;
+      if (typeof number !== "number" || !Number.isFinite(number)) invalidStoredData(path);
+      return number;
+    }
+    case "multiselect": {
+      if (!Array.isArray(value) || !value.every((item) => typeof item === "string")) invalidStoredData(path);
+      const ids = (value as unknown[])
+        .map((item) => typeof item === "string" ? field.options?.find((option) => option.id === item || option.label === item)?.id : undefined)
+        .filter((id): id is string => !!id);
+      return ids.length ? [...new Set(ids)] : undefined;
+    }
+    case "select":
+    case "status": {
+      if (typeof value !== "string") invalidStoredData(path);
+      return field.options?.find((option) => option.id === value || option.label === value)?.id ?? undefined;
+    }
+    case "date": {
+      if (typeof value !== "string") invalidStoredData(path);
+      if (dateDefaultPreset(value)) return value;
+      const parts = storedDateParts(value);
+      if (!parts) invalidStoredData(path);
+      return dateText(parts.year, parts.month, parts.day, parts.time);
+    }
+    case "text":
+    case "link": {
+      if (typeof value !== "string") invalidStoredData(path);
+      return value === "" ? undefined : value;
+    }
+    default:
+      // Attachments have no meaningful default value.
+      invalidStoredData(path);
+  }
 }
 
 function coerceCell(field: Field, value: unknown, path: string): CellValue {

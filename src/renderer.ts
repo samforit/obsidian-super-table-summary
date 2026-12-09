@@ -4,9 +4,10 @@ import { colorLabel, errorMessage, matchesTranslation, t } from "./i18n";
 import { App, Component, MarkdownRenderer, MarkdownSectionInformation, MarkdownView, Menu, Modal, Notice, Platform, Plugin, requestUrl, TFile } from "obsidian";
 import { EditorView } from "@codemirror/view";
 import {
-  CellValue, clampWidth, cloneValue, createDefaultTable, DataGroup, DATE_DISPLAY_FORMATS, DateDisplayFormat, dateValueFromPicker, defaultCell, defaultFieldWidth, fieldTypeLabel,
+  CellValue, clampWidth, cloneValue, createDefaultTable, DataGroup, DATE_DEFAULT_PRESETS, DATE_DEFAULT_TOKENS, DATE_DISPLAY_FORMATS, DateDefaultPreset,
+  DateDisplayFormat, dateDefaultPreset, dateValueFromPicker, DEFAULTABLE_TYPES, defaultCell, defaultFieldWidth, fieldTypeLabel,
   FIELD_TYPES, Field, FieldType, filterAndSortRows, formatDateValue, groupRows, makeId, newField, parseDateEditorValue,
-  nextOptionColor, OPTION_COLORS, RecordRow, SelectOption, SUMMARY_FNS, SummaryFn, TableDocument, TableView, viewUsesFieldForProjection,
+  nextOptionColor, OPTION_COLORS, RecordRow, resolveDefaultValue, SelectOption, SUMMARY_FNS, SummaryFn, TableDocument, TableView, todayValue, viewUsesFieldForProjection,
 } from "./model";
 import { applyReadingViewTableHistory, clearRecentReadingViewTableWrite, hasRecentReadingViewTableWrite, hasReadingViewTableHistory, markRecentReadingViewTableWrite, persistTable, readTable, serializeTable, showSaveError } from "./storage";
 import { convertMarkdownTable, convertSmartTable } from "./import";
@@ -2517,6 +2518,12 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
       const original = next.fields.find((field) => field.id === id)!;
       const duplicate = JSON.parse(JSON.stringify(original)) as Field; duplicate.id = makeId("field"); duplicate.name += t(" copy");
       const ids = new Map<string, string>(); duplicate.options?.forEach((option) => { const old = option.id; option.id = makeId("option"); ids.set(old, option.id); });
+      // Option ids are regenerated, so the copied default has to follow them.
+      if (Array.isArray(duplicate.defaultValue)) duplicate.defaultValue = duplicate.defaultValue.map((item) => ids.get(item) ?? item);
+      else if (["select", "status"].includes(original.type) && duplicate.defaultValue != null) {
+        const mapped = ids.get(String(duplicate.defaultValue));
+        if (mapped) duplicate.defaultValue = mapped; else delete duplicate.defaultValue;
+      }
       next.fields.splice(next.fields.findIndex((field) => field.id === id) + 1, 0, duplicate);
       next.records.forEach((row) => {
         const value = row.values[id];
@@ -2652,6 +2659,7 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
           }
 
           if (["select", "multiselect", "status"].includes(this.draft.type)) this.drawOptions();
+          this.drawDefaultSection();
           this.impactMessage = el("p", "tb-dialog-message tb-column-impact"); this.impactMessage.hidden = true; this.contentEl.append(this.impactMessage);
           const actions = el("div", "tb-dialog-actions"); const cancel = control(t("Cancel")); cancel.removeAttribute("aria-label"); cancel.onclick = () => this.close();
           this.saveButton = control(t("Save")); this.saveButton.removeAttribute("aria-label"); this.saveButton.classList.add("mod-cta"); this.saveButton.onclick = () => this.saveDraft();
@@ -2736,6 +2744,8 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
             item.setAttribute("role", "option");
             item.setAttribute("aria-selected", String(this.draft.type === type));
             item.onclick = () => {
+              // A default value is type-specific, so a real type change starts over.
+              if (type !== this.draft.type) delete this.draft.defaultValue;
               this.draft.type = type;
               if (["select", "multiselect"].includes(type)) this.draft.options ??= choicesForDraft(field, table.records);
               if (type === "date") this.draft.dateFormat ??= "iso-date";
@@ -2953,6 +2963,8 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
               row.append(colorButton, inputLabel, input, remove, drag); list.append(row);
             });
             list.scrollTop = scrollTop;
+            // The default picker mirrors the option list, so it has to follow option edits.
+            if (this.defaultSection) this.drawDefaultSection();
           };
           heading.append(addButton);
           drawList(); section.append(heading, list); this.contentEl.append(section);
@@ -2964,6 +2976,107 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
             list.querySelector<HTMLInputElement>(`input[data-option-id="${option.id}"]`)?.focus({ preventScroll: true });
             this.resetImpact();
           };
+        }
+        defaultSection: HTMLDivElement | null = null;
+        drawDefaultSection(): void {
+          this.defaultSection?.remove();
+          this.defaultSection = null;
+          if (!DEFAULTABLE_TYPES.includes(this.draft.type)) return;
+          const section = this.defaultSection = el("div", "tb-dialog-field tb-column-default");
+          section.append(el("span", "tb-column-section-label", t("Default value")));
+          const apply = (value: CellValue | undefined): void => {
+            if (value === undefined) delete this.draft.defaultValue;
+            else this.draft.defaultValue = value;
+            this.resetImpact();
+          };
+          const type = this.draft.type;
+          const options = this.draft.options ?? [];
+          if (type === "text") {
+            const input = el("input", "tb-input"); input.type = "text";
+            input.value = typeof this.draft.defaultValue === "string" ? this.draft.defaultValue : "";
+            input.oninput = () => apply(input.value === "" ? undefined : input.value);
+            section.append(input);
+          } else if (type === "number") {
+            const input = el("input", "tb-input"); input.type = "number";
+            input.value = typeof this.draft.defaultValue === "number" ? String(this.draft.defaultValue) : "";
+            input.oninput = () => {
+              const text = input.value.trim();
+              const number = Number(text);
+              apply(text === "" || !Number.isFinite(number) ? undefined : number);
+            };
+            section.append(input);
+          } else if (type === "checkbox") {
+            const label = el("label", "tb-default-checkbox");
+            const input = el("input"); input.type = "checkbox"; input.checked = this.draft.defaultValue === true;
+            input.onchange = () => apply(input.checked ? true : undefined);
+            label.append(input, el("span", "", t("Checked")));
+            section.append(label);
+          } else if (type === "select") {
+            const frame = el("div", "tb-column-select-frame");
+            const select = el("select", "tb-input");
+            const none = el("option", "", t("No default")); none.value = ""; select.append(none);
+            options.forEach((option) => {
+              const item = el("option", "", option.label || t("Option")); item.value = option.id; select.append(item);
+            });
+            select.value = typeof this.draft.defaultValue === "string" ? this.draft.defaultValue : "";
+            select.onchange = () => apply(select.value === "" ? undefined : select.value);
+            const chevron = icon("chevron-down", "tb-select-chevron"); chevron.setAttribute("aria-hidden", "true");
+            frame.append(select, chevron); section.append(frame);
+          } else if (type === "multiselect") {
+            if (!options.length) section.append(el("p", "tb-muted", t("No options yet.")));
+            else {
+              const selected = new Set(Array.isArray(this.draft.defaultValue) ? this.draft.defaultValue.map(String) : []);
+              const chips = el("div", "tb-default-chips");
+              options.forEach((option) => {
+                const chip = control("", undefined, `tb-default-chip tb-color-${option.color}${selected.has(option.id) ? " is-active" : ""}`);
+                chip.removeAttribute("aria-label");
+                chip.setAttribute("aria-pressed", String(selected.has(option.id)));
+                chip.append(el("span", "", option.label || t("Option")));
+                chip.onclick = () => {
+                  if (selected.has(option.id)) selected.delete(option.id); else selected.add(option.id);
+                  const active = selected.has(option.id);
+                  chip.classList.toggle("is-active", active);
+                  chip.setAttribute("aria-pressed", String(active));
+                  apply(selected.size ? [...selected] : undefined);
+                };
+                chips.append(chip);
+              });
+              section.append(chips);
+            }
+          } else {
+            // Date: a relative preset or one fixed day.
+            const frame = el("div", "tb-column-select-frame");
+            const select = el("select", "tb-input");
+            const preset = dateDefaultPreset(this.draft.defaultValue);
+            const fixed = !preset && typeof this.draft.defaultValue === "string" && this.draft.defaultValue !== "";
+            const presetLabel = (item: DateDefaultPreset): string => item === "today" ? t("Today") : item === "tomorrow" ? t("Tomorrow") : t("Yesterday");
+            const entries: Array<[string, string]> = [
+              ["", t("No default")],
+              ...DATE_DEFAULT_PRESETS.map((item): [string, string] => [item, presetLabel(item)]),
+              ["fixed", t("Specific date")],
+            ];
+            entries.forEach(([value, label]) => { const item = el("option", "", label); item.value = value; select.append(item); });
+            select.value = preset ?? (fixed ? "fixed" : "");
+            const dateInput = el("input", "tb-input tb-default-date"); dateInput.type = "date";
+            dateInput.value = fixed ? String(this.draft.defaultValue) : todayValue();
+            dateInput.hidden = select.value !== "fixed";
+            dateInput.onchange = () => apply(dateInput.value === "" ? undefined : dateInput.value);
+            select.onchange = () => {
+              const value = select.value;
+              dateInput.hidden = value !== "fixed";
+              if (value === "") apply(undefined);
+              else if (value === "fixed") {
+                if (!dateInput.value) dateInput.value = todayValue();
+                apply(dateInput.value);
+              } else apply(DATE_DEFAULT_TOKENS[value as DateDefaultPreset]);
+            };
+            const chevron = icon("chevron-down", "tb-select-chevron"); chevron.setAttribute("aria-hidden", "true");
+            frame.append(select, chevron); section.append(frame, dateInput);
+          }
+          section.append(el("p", "tb-muted tb-column-default-hint", t("Applies to new rows only.")));
+          this.contentEl.insertBefore(section, this.contentEl.contains(this.impactMessage) ? this.impactMessage : null);
+          this.layoutObserver?.observe(section);
+          this.updateViewport();
         }
         saveDraft(): void {
           const name = this.draft.name.trim();
@@ -2980,6 +3093,13 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
               .map((option) => ({ ...option, label: option.label.trim() }));
             if (this.draft.options.some((option) => !option.label)) { new Notice(t("Option names must not be empty.")); return; }
             if (new Set(this.draft.options.map((option) => option.label)).size !== this.draft.options.length) { new Notice(t("An option with this name already exists.")); return; }
+            // Drop a default whose option was removed.
+            if (this.draft.type === "status" || this.draft.type === "select") {
+              if (typeof this.draft.defaultValue === "string" && !this.draft.options.some((option) => option.id === this.draft.defaultValue)) delete this.draft.defaultValue;
+            } else if (Array.isArray(this.draft.defaultValue)) {
+              const kept = this.draft.defaultValue.filter((id) => this.draft.options!.some((option) => option.id === id));
+              if (kept.length) this.draft.defaultValue = kept; else delete this.draft.defaultValue;
+            }
           }
           const conversions = table.records.map((row) => convertCell(field, this.draft.type, row.values[field.id], this.draft.options ?? []));
           const lostValues = conversions.filter((item) => item.lost).length;
@@ -3025,6 +3145,8 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
       else delete target.options;
       if (result.type === "date") target.dateFormat = result.dateFormat ?? "iso-date";
       else delete target.dateFormat;
+      if (result.defaultValue === undefined) delete target.defaultValue;
+      else target.defaultValue = cloneValue(result.defaultValue);
       next.records.forEach((row, index) => { row.values[field.id] = conversions[index].value; });
       next.views.forEach((view) => {
         view.filters.conditions = view.filters.conditions.filter((rule) => rule.fieldId !== field.id
@@ -3053,7 +3175,7 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
     const position = table.records.findIndex((item) => item.id === row.id);
     const copiedRow = rowClipboard?.rows.length === 1 ? rowClipboard : null;
     const insertAdjacent = (offset: number) => {
-      const values = Object.fromEntries(table.fields.map((field) => [field.id, defaultCell(field.type)]));
+      const values = Object.fromEntries(table.fields.map((field) => [field.id, resolveDefaultValue(field)]));
       const groupedField = currentView().group?.fieldId;
       if (groupedField) values[groupedField] = JSON.parse(JSON.stringify(row.values[groupedField] ?? "")) as CellValue;
       return insertRow(position + offset, values, { reveal: true });
@@ -3127,7 +3249,7 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
   async function insertRow(position: number, values?: Record<string, CellValue>, options: { reveal?: boolean; warnIfHidden?: boolean } = {}): Promise<void> {
     const rowId = makeId("row");
     const saved = await commit((next) => {
-      const row = { id: rowId, values: values ?? Object.fromEntries(next.fields.map((field) => [field.id, defaultCell(field.type)])) };
+      const row = { id: rowId, values: values ?? Object.fromEntries(next.fields.map((field) => [field.id, resolveDefaultValue(field)])) };
       next.records.splice(position, 0, row);
     });
     if (!saved) return;
@@ -3161,7 +3283,7 @@ export function renderTable(plugin: Plugin, source: string, context: RenderConte
 
   async function insertGroupRow(group: DataGroup): Promise<void> {
     const field = table.fields.find((item) => item.id === currentView().group?.fieldId); if (!field) return;
-    const values = Object.fromEntries(table.fields.map((item) => [item.id, defaultCell(item.type)]));
+    const values = Object.fromEntries(table.fields.map((item) => [item.id, resolveDefaultValue(item)]));
     if (field.type === "multiselect" || field.type === "attachment") {
       try {
         const parsed: unknown = JSON.parse(group.key);
